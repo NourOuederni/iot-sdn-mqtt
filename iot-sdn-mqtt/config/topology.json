@@ -1,0 +1,31 @@
+{
+  "controller": {"ip": "127.0.0.1", "port": 6653},
+  "switches": ["s1", "s2"],
+  "switch_links": [
+    {"a": "s1", "b": "s2", "bw_mbit": 10, "delay": "5ms"}
+  ],
+  "hosts": {
+    "h1": {"ip": "10.0.0.1", "mac": "00:00:00:00:00:01", "switch": "s1",
+           "role": "sensor", "mqtt_user": "sensor1",
+           "topic": "iot/room1/temperature"},
+    "h2": {"ip": "10.0.0.2", "mac": "00:00:00:00:00:02", "switch": "s1",
+           "role": "sensor", "mqtt_user": "sensor2",
+           "topic": "iot/room1/humidity"},
+    "h3": {"ip": "10.0.0.3", "mac": "00:00:00:00:00:03", "switch": "s2",
+           "role": "broker"},
+    "h4": {"ip": "10.0.0.4", "mac": "00:00:00:00:00:04", "switch": "s2",
+           "role": "subscriber", "mqtt_user": "dashboard", "topic": "iot/#"},
+    "h5": {"ip": "10.0.0.5", "mac": "00:00:00:00:00:05", "switch": "s1",
+           "role": "attacker"}
+  },
+  "prefix_len": 24,
+  "mqtt": {
+    "port": 1883,
+    "users": {
+      "sensor1":   {"password": "sensor1-lab", "acl": ["topic write iot/room1/temperature"]},
+      "sensor2":   {"password": "sensor2-lab", "acl": ["topic write iot/room1/humidity"]},
+      "sensor3":   {"password": "sensor3-lab", "acl": ["topic write iot/room2/temperature"]},
+      "dashboard": {"password": "dashboard-lab", "acl": ["topic read iot/#"]}
+    }
+  }
+}

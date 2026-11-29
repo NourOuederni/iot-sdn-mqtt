@@ -1,0 +1,22 @@
+{
+  "broker_ip": "10.0.0.3",
+  "mqtt_ports": [
+    1883,
+    8883
+  ],
+  "whitelist": [
+    "10.0.0.1",
+    "10.0.0.2",
+    "10.0.0.4"
+  ],
+  "rate_exempt": [
+    "10.0.0.4"
+  ],
+  "allow_icmp_to_broker": true,
+  "poll_interval_s": 2,
+  "threshold_pps": 100,
+  "threshold_bytes_per_s": 50000,
+  "consecutive_windows": 2,
+  "block_duration_s": 30,
+  "acl_deny_timeout_s": 30
+}

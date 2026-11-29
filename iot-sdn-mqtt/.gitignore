@@ -1,0 +1,6 @@
+.venv/
+run/
+logs/*
+!logs/.gitkeep
+__pycache__/
+*.pyc
