@@ -2,7 +2,7 @@
 PY      := python3
 VENV_PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)
 
-.PHONY: help install check controller deploy test watch monitor doc clean
+.PHONY: help install check controller deploy test watch dashboard console monitor doc clean
 
 help:
 	@echo "make install     install packages and the controller framework"
@@ -10,6 +10,8 @@ help:
 	@echo "sudo make deploy start the whole lab and open the lab prompt"
 	@echo "sudo make test   deploy, run the 9 scenarios, write the reports, stop"
 	@echo "make watch       follow the alerts live (second terminal)"
+	@echo "make dashboard   live web view of the topology: http://localhost:8080"
+	@echo "make console     animated full-screen monitoring console: http://localhost:8090"
 	@echo "make monitor     write docs/monitoring_report.md"
 	@echo "make doc         write docs/network_documentation.md"
 	@echo "make controller  run only the controller (foreground)"
@@ -33,6 +35,12 @@ test:
 
 watch:
 	$(PY) automation/alert_watcher.py
+
+dashboard:
+	$(PY) automation/dashboard.py
+
+console:
+	$(PY) automation/console.py
 
 monitor:
 	$(PY) automation/monitor_report.py

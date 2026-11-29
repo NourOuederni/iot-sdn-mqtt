@@ -219,8 +219,10 @@ class Lab:
     def start_controller(self, framework="os-ken"):
         port = int(self.topology["controller"]["port"])
         if port_open("127.0.0.1", port):
-            raise LabError("something already listens on port %d. Stop the "
-                           "other controller (scripts/clean.sh) first." % port)
+            raise LabError(
+                "port %d is already in use. Is 'sudo make deploy' still open "
+                "in another terminal? Type 'exit' there. Otherwise run "
+                "'sudo make clean'." % port)
         self.say("starting the controller (%s) on port %d" % (framework, port))
         log = open(os.path.join(LOG_DIR, "controller.log"), "w")
         self.controller = subprocess.Popen(
@@ -241,7 +243,9 @@ class Lab:
     def start_network(self):
         from mininet.log import setLogLevel
         from topology.topo import build_net, quiet_hosts
-        setLogLevel("warning")
+        # 'output' shows the results of the Mininet prompt (ping, pingall...)
+        # while hiding Mininet's start-up chatter.
+        setLogLevel("output")
         self.say("deploying the topology from config/topology.json")
         self.net = build_net(self.topology)
         self.net.start()

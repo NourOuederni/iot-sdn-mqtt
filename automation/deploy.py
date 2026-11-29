@@ -11,6 +11,7 @@ Leaving the prompt (exit or Ctrl-D) stops and cleans everything.
 import argparse
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -139,8 +140,15 @@ def make_cli(lab):
                 print("usage: addsensor NAME IP   (e.g. addsensor h6 10.0.0.6)")
                 return
             try:
+                since = time.time()
                 lab.add_sensor(parts[0], parts[1], "sensor3",
                                "iot/room2/temperature")
+                # Start publishing only once the controller knows the new
+                # address, otherwise the first connection is refused.
+                if lab.wait_for_alert("POLICY_RELOADED", since,
+                                      timeout=10) is None:
+                    print("warning: the controller has not reloaded the "
+                          "policy yet")
                 lab.start_sensor(parts[0])
             except LabError as exc:
                 print("error: %s" % exc)

@@ -192,6 +192,8 @@ class IoTController(BaseApp):
                         dpid=datapath.id, port=name)
         elif was_down == link_down:
             return  # a modification that did not change the link state
+        elif was_down is None and not link_down:
+            return  # first news of this port, and it is up: nothing to report
         elif link_down:
             self._alert("LINK_DOWN", "critical",
                         "link down on port %s of switch %d"

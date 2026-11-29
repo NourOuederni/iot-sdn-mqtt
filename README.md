@@ -29,6 +29,8 @@ sudo make deploy            # deploy and get the interactive lab prompt
 | `automation/run_tests.py` | Nine automated scenarios and the test report |
 | `automation/lab.py` | Start/stop, add/remove sensor, link up/down, load generation |
 | `automation/alert_watcher.py` | Live alert display, with a hook for notifications |
+| `automation/dashboard.py` | Live web view of the topology, link state, blocked hosts and alerts |
+| `automation/console.py` | Animated monitoring console: delivery, rates, latency, flow rules, alerts, detection |
 | `automation/monitor_report.py` | Monitoring report and chart from the collected counters |
 | `automation/gen_doc.py` | Network documentation generated from the configuration |
 | `tests/` | Unit tests and a controller test that uses a fake OpenFlow switch |
