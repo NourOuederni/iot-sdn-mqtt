@@ -2,13 +2,14 @@
 PY      := python3
 VENV_PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)
 
-.PHONY: help install check controller deploy test watch notify dashboard console monitor doc clean
+.PHONY: help install certs check controller deploy test watch notify dashboard console monitor doc clean
 
 help:
 	@echo "make install     install packages and the controller framework"
+	@echo "make certs       generate the TLS certificates in certs/"
 	@echo "make check       unit tests + controller test with a fake switch (no root)"
 	@echo "sudo make deploy start the whole lab and open the lab prompt"
-	@echo "sudo make test   deploy, run the 9 scenarios, write the reports, stop"
+	@echo "sudo make test   deploy, run the 10 scenarios, write the reports, stop"
 	@echo "make watch       follow the alerts live (second terminal)"
 	@echo "make notify      send warning and critical alerts to Telegram"
 	@echo "make dashboard   live web view of the topology: http://localhost:8080"
@@ -54,3 +55,6 @@ doc:
 
 clean:
 	bash scripts/clean.sh
+
+certs:
+	bash scripts/gen_certs.sh

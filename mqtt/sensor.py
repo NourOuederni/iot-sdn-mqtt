@@ -2,6 +2,7 @@
 """Simulated IoT sensor: publishes JSON measurements to an MQTT topic.
 
 Normal sensor :  sensor.py --host 10.0.0.3 --topic iot/room1/temperature
+Encrypted:       sensor.py --host 10.0.0.3 --tls --topic ...   (port 8883)
 High-rate load:  sensor.py --host 10.0.0.3 --topic ... --rate 1000 --duration 20
 
 Each message carries the sending time, so the subscriber can compute latency.
@@ -15,13 +16,15 @@ import sys
 import threading
 import time
 
-from common import make_client, succeeded
+from common import (add_tls_arguments, make_client, resolve_port,
+                    succeeded)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Simulated MQTT sensor")
     parser.add_argument("--host", required=True)
-    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--port", type=int,
+                        help="default 1883, or 8883 with --tls")
     parser.add_argument("--user")
     parser.add_argument("--password")
     parser.add_argument("--topic", required=True)
@@ -37,7 +40,9 @@ def main():
     parser.add_argument("--qos", type=int, default=0, choices=[0, 1])
     parser.add_argument("--pad", type=int, default=0,
                         help="extra payload bytes, to make messages bigger")
+    add_tls_arguments(parser)
     args = parser.parse_args()
+    port = resolve_port(args)
 
     interval = 1.0 / args.rate if args.rate else args.interval
     connected = threading.Event()
@@ -53,10 +58,11 @@ def main():
             refused.append(str(reason_code))
 
     client = make_client("%s-%d" % (args.sensor_id, random.randint(0, 99999)),
-                         args.user, args.password)
+                         args.user, args.password,
+                         cafile=args.cafile if args.tls else None)
     client.on_connect = on_connect
     try:
-        client.connect(args.host, args.port, keepalive=30)
+        client.connect(args.host, port, keepalive=30)
     except OSError as exc:
         print(json.dumps({"sensor": args.sensor_id, "sent": 0,
                           "error": "connect failed: %s" % exc}), flush=True)

@@ -3,6 +3,7 @@
 
     python3 tests/test_units.py
 """
+import argparse
 import os
 import sys
 import unittest
@@ -10,7 +11,9 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "controller"))
 sys.path.insert(0, os.path.join(ROOT, "automation"))
+sys.path.insert(0, os.path.join(ROOT, "mqtt"))
 
+import common  # noqa: E402
 import monitor_report  # noqa: E402
 from detector import RateTracker, ThresholdDetector  # noqa: E402
 from policy import (ALLOW_ICMP, ALLOW_MQTT, ALLOW_OTHER,  # noqa: E402
@@ -140,6 +143,28 @@ class MonitorSummaryTest(unittest.TestCase):
                 self.row(40, "1", "acl_deny", "10.0.0.5", 2, 0)]
         _switch, _mqtt, dropped = monitor_report.summarise(rows)
         self.assertEqual(dropped[("10.0.0.5", "acl_deny")], 11)
+
+
+class TlsOptionsTest(unittest.TestCase):
+    def parse(self, *argv):
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--port", type=int)
+        common.add_tls_arguments(parser)
+        return parser.parse_args(argv)
+
+    def test_clear_text_uses_1883(self):
+        self.assertEqual(common.resolve_port(self.parse()), 1883)
+
+    def test_tls_uses_8883(self):
+        self.assertEqual(common.resolve_port(self.parse("--tls")), 8883)
+
+    def test_explicit_port_wins(self):
+        self.assertEqual(
+            common.resolve_port(self.parse("--tls", "--port", "9000")), 9000)
+
+    def test_default_ca_file_is_in_certs(self):
+        args = self.parse()
+        self.assertTrue(args.cafile.endswith(os.path.join("certs", "ca.crt")))
 
 
 if __name__ == "__main__":
