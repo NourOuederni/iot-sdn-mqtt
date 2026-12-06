@@ -23,8 +23,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import gen_doc  # noqa: E402
 import monitor_report  # noqa: E402
-from lab import (DOCS_DIR, LOG_DIR, POLICY_PATH, Lab, LabError,  # noqa: E402
-                 give_back_to_user, read_json)
+from lab import (DOCS_DIR, LOG_DIR, POLICY_PATH, TLS_PORT, Lab,  # noqa: E402
+                 LabError, give_back_to_user, read_json)
 
 RESULTS_PATH = os.path.join(LOG_DIR, "test_results.json")
 REPORT_PATH = os.path.join(DOCS_DIR, "test_report.md")
@@ -281,6 +281,42 @@ def t9_flood_detection(lab, out, rate=1000, duration=20):
               len(lab.received("after-unblock", published)) >= 2)
 
 
+def t10_tls(lab, out):
+    """Encrypted MQTT on port 8883: accepted with the CA, refused otherwise."""
+    if not lab.tls_enabled():
+        out.check("certificates found (run: bash scripts/gen_certs.sh)", False)
+        return
+    sensor = lab.hosts_with_role("sensor")[0]
+    attacker = lab.hosts_with_role("attacker")[0]
+    since = time.time()
+
+    state = lab.probe(sensor, lab.broker_ip, TLS_PORT)
+    out.check("%s (whitelisted) -> broker port %d: %s"
+              % (sensor, TLS_PORT, state), state == "OPEN")
+    summary = lab.publish(sensor, 3, "tls-ok", tls=True, port=TLS_PORT)
+    out.check("3 messages published over TLS (sent=%s)" % summary.get("sent"),
+              summary.get("sent") == 3)
+    time.sleep(2)
+    out.check("the subscriber received the 3 encrypted messages",
+              len(lab.received("tls-ok", since)) == 3)
+
+    summary = lab.publish(sensor, 1, "tls-clear", port=TLS_PORT)
+    out.check("clear text on port %d is refused" % TLS_PORT,
+              summary.get("sent") == 0)
+    summary = lab.publish(sensor, 1, "tls-badca", tls=True, port=TLS_PORT,
+                          cafile="/etc/ssl/certs/ca-certificates.crt")
+    out.check("a client that does not trust our CA is refused",
+              summary.get("sent") == 0)
+    time.sleep(1)
+    out.check("no message from the refused clients reached the subscriber",
+              not lab.received("tls-clear", since)
+              and not lab.received("tls-badca", since))
+
+    state = lab.probe(attacker, lab.broker_ip, TLS_PORT)
+    out.check("%s (not whitelisted) -> port %d: %s (FILTERED expected)"
+              % (attacker, TLS_PORT, state), state == "FILTERED")
+
+
 SCENARIOS = [
     ("T1", "Control plane", t1_control_plane),
     ("T2", "Connectivity (ping)", t2_connectivity),
@@ -291,6 +327,7 @@ SCENARIOS = [
     ("T7", "Link failure and recovery", t7_link_failure),
     ("T8", "Sensor added and removed at run time", t8_dynamic_sensor),
     ("T9", "Flood detection and automatic block", t9_flood_detection),
+    ("T10", "TLS on port 8883", t10_tls),
 ]
 
 

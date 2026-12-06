@@ -26,6 +26,8 @@ LOG_DIR = os.path.join(ROOT, "logs")
 RUN_DIR = os.path.join(ROOT, "run")
 DOCS_DIR = os.path.join(ROOT, "docs")
 MQTT_DIR = os.path.join(ROOT, "mqtt")
+CERTS_DIR = os.path.join(ROOT, "certs")
+TLS_PORT = 8883
 
 ALERTS_PATH = os.path.join(LOG_DIR, "alerts.jsonl")
 STATS_PATH = os.path.join(LOG_DIR, "stats.csv")
@@ -254,6 +256,11 @@ class Lab:
             raise LabError("the switches did not connect to the controller")
         self.say("switches connected to the controller")
 
+    def tls_enabled(self):
+        """True when the broker certificates exist (see gen_certs.sh)."""
+        return all(os.path.exists(os.path.join(CERTS_DIR, name))
+                   for name in ("ca.crt", "broker.crt", "broker.key"))
+
     def _write_broker_files(self):
         users = self.topology["mqtt"]["users"]
         passwd = os.path.join(RUN_DIR, "mosquitto.passwd")
@@ -288,6 +295,16 @@ class Lab:
                 "log_type error\nlog_type warning\nlog_type notice\n"
                 % (self.mqtt_port, passwd, acl,
                    os.path.join(LOG_DIR, "mosquitto.log")))
+        # Second listener, encrypted, when scripts/gen_certs.sh has been run.
+        # Accounts and ACL above are global, so they apply to it as well.
+        if self.tls_enabled():
+            with open(conf, "a") as handle:
+                handle.write(
+                    "\nlistener %d 0.0.0.0\n"
+                    "cafile %s\ncertfile %s\nkeyfile %s\n"
+                    % (TLS_PORT, os.path.join(CERTS_DIR, "ca.crt"),
+                       os.path.join(CERTS_DIR, "broker.crt"),
+                       os.path.join(CERTS_DIR, "broker.key")))
         for path in (passwd, acl, conf):
             os.chmod(path, 0o600)
         return conf
@@ -337,7 +354,11 @@ class Lab:
                    "--sensor-id", sensor_id or info["mqtt_user"]]
         command += self._credentials(info["mqtt_user"])
         for key, value in options.items():
-            command += ["--" + key.replace("_", "-"), str(value)]
+            flag = "--" + key.replace("_", "-")
+            if value is True:          # a switch without a value: --tls
+                command.append(flag)
+            else:
+                command += [flag, str(value)]
         return command
 
     def start_sensor(self, name, interval=1.0):
@@ -351,11 +372,13 @@ class Lab:
         self._terminate(self.sensors.pop(name, None))
 
     def publish(self, name, count, sensor_id, topic=None, interval=0.2,
-                timeout=30):
-        """Publish 'count' messages and wait. Returns the sensor's summary."""
+                timeout=30, **options):
+        """Publish 'count' messages and wait. Returns the sensor's summary.
+
+        Extra options go to sensor.py, e.g. tls=True or port=8883."""
         proc = self.net.get(name).popen(
             self._sensor_command(name, sensor_id=sensor_id, topic=topic,
-                                 count=count, interval=interval),
+                                 count=count, interval=interval, **options),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             out, _ = proc.communicate(timeout=timeout)

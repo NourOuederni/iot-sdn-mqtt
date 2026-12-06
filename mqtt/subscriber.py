@@ -11,13 +11,15 @@ import sys
 import threading
 import time
 
-from common import make_client, succeeded
+from common import (add_tls_arguments, make_client, resolve_port,
+                    succeeded)
 
 
 def main():
     parser = argparse.ArgumentParser(description="MQTT subscriber / logger")
     parser.add_argument("--host", required=True)
-    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--port", type=int,
+                        help="default 1883, or 8883 with --tls")
     parser.add_argument("--user")
     parser.add_argument("--password")
     parser.add_argument("--topic", default="iot/#")
@@ -25,7 +27,9 @@ def main():
                         help="file that receives one JSON line per message")
     parser.add_argument("--print", action="store_true", dest="echo",
                         help="also print each message")
+    add_tls_arguments(parser)
     args = parser.parse_args()
+    port = resolve_port(args)
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -56,13 +60,14 @@ def main():
         if args.echo:
             print(json.dumps(record), flush=True)
 
-    client = make_client("dashboard", args.user, args.password)
+    client = make_client("dashboard", args.user, args.password,
+                         cafile=args.cafile if args.tls else None)
     client.on_connect = on_connect
     client.on_message = on_message
     client.reconnect_delay_set(min_delay=1, max_delay=5)
     while not stop.is_set():
         try:
-            client.connect(args.host, args.port, keepalive=30)
+            client.connect(args.host, port, keepalive=30)
             break
         except OSError as exc:
             print("broker not reachable yet: %s" % exc, flush=True)
