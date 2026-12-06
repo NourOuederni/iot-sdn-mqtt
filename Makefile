@@ -2,11 +2,12 @@
 PY      := python3
 VENV_PY := $(shell [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3)
 
-.PHONY: help install certs check controller deploy test watch notify dashboard console monitor doc clean
+.PHONY: help install certs dataset check controller deploy test watch notify dashboard console monitor doc clean
 
 help:
 	@echo "make install     install packages and the controller framework"
 	@echo "make certs       generate the TLS certificates in certs/"
+	@echo "make dataset     turn logs/stats.csv into data/normal_traffic.csv (anomaly model)"
 	@echo "make check       unit tests + controller test with a fake switch (no root)"
 	@echo "sudo make deploy start the whole lab and open the lab prompt"
 	@echo "sudo make test   deploy, run the 10 scenarios, write the reports, stop"
@@ -24,6 +25,8 @@ install:
 
 check:
 	$(PY) tests/test_units.py
+	$(PY) tests/test_anomaly.py
+	$(VENV_PY) tests/test_anomaly_model.py
 	$(VENV_PY) tests/test_controller_protocol.py
 
 controller:
@@ -58,3 +61,6 @@ clean:
 
 certs:
 	bash scripts/gen_certs.sh
+
+dataset:
+	$(PY) automation/make_dataset.py
