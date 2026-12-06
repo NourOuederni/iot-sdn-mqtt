@@ -11,6 +11,9 @@ Three jobs, all driven by config/policy.json:
   3. Security        - a host that stays above the rate threshold is blocked
                        for a while; every decision is written as an alert to
                        logs/alerts.jsonl.
+  4. Anomaly         - optional: a trained Isolation Forest scores the traffic
+                       of each host and catches floods that stay under the
+                       fixed rate threshold (see controller/anomaly.py).
 
 Run it with:  python3 controller/run_controller.py
 (or, with Ryu: ryu-manager controller/iot_controller.py)
@@ -30,6 +33,7 @@ from compat import (BaseApp, CONFIG_DISPATCHER, DEAD_DISPATCHER,  # noqa: E402
                     FRAMEWORK, MAIN_DISPATCHER, ether_types, ethernet, hub,
                     ipv4, ofp_event, ofproto_v1_3, packet, set_ev_cls, sleep,
                     tcp, udp)
+from anomaly import AnomalyDetector, load_model  # noqa: E402
 from detector import RateTracker, ThresholdDetector  # noqa: E402
 from policy import (ALLOW_ICMP, ALLOW_MQTT, ALLOW_OTHER,  # noqa: E402
                     DENY_SOURCE, Policy, PolicyError)
@@ -74,6 +78,9 @@ class IoTController(BaseApp):
         self.detector = ThresholdDetector(self.policy.threshold_pps,
                                           self.policy.threshold_bytes_per_s,
                                           self.policy.consecutive_windows)
+        self.anomaly = None                 # AnomalyDetector, or None (off)
+        self.anomaly_state = None           # what self.anomaly was built from
+        self.anomaly_last_alert = {}        # ip -> epoch of its last alert
 
         if not os.path.exists(self.stats_path):
             with open(self.stats_path, "w", newline="") as handle:
@@ -83,6 +90,7 @@ class IoTController(BaseApp):
                          FRAMEWORK, POLICY_PATH)
         self._alert("CONTROLLER_START", "info",
                     "controller started (%s)" % FRAMEWORK)
+        self._sync_anomaly()
         self.monitor_thread = hub.spawn(self._monitor_loop)
 
     # ------------------------------------------------------------------
@@ -314,7 +322,8 @@ class IoTController(BaseApp):
         self._add_flow(datapath, PRIO_RATE_BLOCK, match, [],
                        COOKIE_RATE_BLOCK, hard_timeout=remaining)
 
-    def _block_host(self, ip, pps, bytes_per_s, dpid):
+    def _block_host(self, ip, pps, bytes_per_s, dpid, kind="RATE_BLOCK",
+                    detail="", **extra):
         with self.lock:
             if self.blocked.get(ip, 0) > time.time():
                 return
@@ -324,12 +333,12 @@ class IoTController(BaseApp):
             duration = self.policy.block_duration_s
         for datapath in datapaths:
             self._install_block(datapath, ip, until)
-        self._alert("RATE_BLOCK", "critical",
-                    "%s blocked for %d s: %.0f packets/s, %.0f bytes/s"
-                    % (ip, duration, pps, bytes_per_s),
+        self._alert(kind, "critical",
+                    "%s blocked for %d s: %.0f packets/s, %.0f bytes/s%s"
+                    % (ip, duration, pps, bytes_per_s, detail),
                     src=ip, pps=round(pps, 1),
                     bytes_per_s=round(bytes_per_s, 1), dpid=dpid,
-                    block_duration_s=duration)
+                    block_duration_s=duration, **extra)
 
     def _expire_blocks(self):
         now = time.time()
@@ -340,6 +349,9 @@ class IoTController(BaseApp):
                 del self.blocked[ip]
         for ip in expired:
             self.detector.forget(lambda key, ip=ip: key[1] == ip)
+            anomaly = self.anomaly
+            if anomaly is not None:
+                anomaly.forget(lambda key, ip=ip: key[1] == ip)
             self._alert("UNBLOCK", "info", "block on %s expired" % ip, src=ip)
 
     # ------------------------------------------------------------------
@@ -349,6 +361,7 @@ class IoTController(BaseApp):
         while True:
             try:
                 self._reload_policy_if_changed()
+                self._sync_anomaly()
                 self._expire_blocks()
                 with self.lock:
                     datapaths = list(self.datapaths.values())
@@ -390,6 +403,71 @@ class IoTController(BaseApp):
                     % ", ".join(sorted(policy.whitelist)),
                     whitelist=sorted(policy.whitelist))
 
+    # ------------------------------------------------------------------
+    # Anomaly detection
+    # ------------------------------------------------------------------
+    def _sync_anomaly(self):
+        """Make self.anomaly match policy.json and the model file.
+
+        Called at start-up and at every monitoring round, so a new policy or
+        a re-trained model is picked up without restarting the controller.
+        A missing or invalid model never stops the controller: one
+        ANOMALY_MODEL_ERROR alert is raised and the fixed rate threshold
+        keeps working alone.
+        """
+        policy = self.policy
+        if not policy.anomaly_enabled:
+            self.anomaly, self.anomaly_state = None, None
+            return
+        path = os.path.join(PROJECT, policy.anomaly_model)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
+        state = (path, mtime, policy.anomaly_windows)
+        if state == self.anomaly_state:
+            return                      # nothing changed since last time
+        self.anomaly_state = state
+        try:
+            doc = load_model(path)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.anomaly = None
+            self._alert("ANOMALY_MODEL_ERROR", "critical",
+                        "anomaly model not usable, only the fixed rate "
+                        "threshold is active: %s" % exc, model=path)
+            return
+        self.anomaly = AnomalyDetector(doc, windows=policy.anomaly_windows)
+        self.logger.info("anomaly model loaded from %s (alarm level %.3f, "
+                         "%d windows)", path, self.anomaly.alarm_level,
+                         policy.anomaly_windows)
+
+    def _anomaly_found(self, src, score, level, pps, bytes_per_s, dpid):
+        """A host stayed unusual for several windows: alert or block."""
+        with self.lock:
+            policy = self.policy
+            if policy.anomaly_action == "alert":
+                # The same flow is seen by every switch on its path, and an
+                # attack goes on: do not repeat the alert for each of them.
+                now = time.time()
+                last = self.anomaly_last_alert.get(src)
+                if (last is not None
+                        and now - last < policy.anomaly_alert_interval_s):
+                    return
+                self.anomaly_last_alert[src] = now
+        details = dict(score=round(score, 3), alarm_level=round(level, 3),
+                       action=policy.anomaly_action)
+        if policy.anomaly_action == "block":
+            self._block_host(src, pps, bytes_per_s, dpid, "ANOMALY_BLOCK",
+                             " (anomaly score %.2f)" % score, **details)
+        else:
+            self._alert("ANOMALY", "warning",
+                        "%s sends unusual traffic: %.0f packets/s, %.0f "
+                        "bytes/s (anomaly score %.2f, alarm level %.2f)"
+                        % (src, pps, bytes_per_s, score, level),
+                        src=src, pps=round(pps, 1),
+                        bytes_per_s=round(bytes_per_s, 1), dpid=dpid,
+                        **details)
+
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply(self, ev):
         dpid = ev.msg.datapath.id
@@ -422,8 +500,12 @@ class IoTController(BaseApp):
                     csv.writer(handle).writerows(rows)
 
         # A host with no MQTT rule in this reply is no longer sending.
+        anomaly = self.anomaly              # may be swapped by the monitor
         self.detector.forget(
             lambda key: key[0] == dpid and key[1] not in per_host)
+        if anomaly is not None:
+            anomaly.forget(
+                lambda key: key[0] == dpid and key[1] not in per_host)
         exempt = self.policy.rate_exempt
         for src, (pps, bytes_per_s) in per_host.items():
             # A subscriber only sends acknowledgements, in proportion to what
@@ -432,3 +514,10 @@ class IoTController(BaseApp):
                 continue
             if self.detector.observe((dpid, src), pps, bytes_per_s):
                 self._block_host(src, pps, bytes_per_s, dpid)
+                continue                    # the fixed threshold decided
+            if anomaly is None or self.blocked.get(src, 0) > now:
+                continue
+            score, fire = anomaly.observe((dpid, src), pps, bytes_per_s)
+            if fire:
+                self._anomaly_found(src, score, anomaly.alarm_level, pps,
+                                    bytes_per_s, dpid)

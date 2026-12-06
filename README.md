@@ -12,7 +12,7 @@ The step-by-step guide is `tutorial_iot_sdn_mqtt.pdf`.
 ```bash
 bash scripts/install.sh     # packages + controller framework, once
 make check                  # controller tests, no root needed
-sudo make test              # deploy, run the 10 scenarios, write the reports
+sudo make test              # deploy, run the 11 scenarios, write the reports
 sudo make deploy            # deploy and get the interactive lab prompt
 ```
 

@@ -182,12 +182,30 @@ def out_ports(flow_mod):
             for action in getattr(instruction, "actions", [])]
 
 
+def write_policy(path, policy):
+    """Replace the policy file the way an operator's editor would."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as handle:
+        json.dump(policy, handle)
+    os.replace(tmp, path)
+
+
 def alerts(path):
     if not os.path.exists(path):
         return []
     with open(path) as handle:
         return [json.loads(line) for line in handle if line.strip()]
 
+
+# A model with one tree and one cut: pps <= 5 is a normal leaf (score 0.53),
+# anything faster is a rare leaf (score 0.93). Alarm level 0.7.
+STUMP_MODEL = {"format": "isolation-forest-v1",
+               "features": ["pps", "bps", "mean_size"], "max_samples": 256,
+               "alarm_level": 0.7,
+               "trees": [{"feature": [0, -1, -1],
+                          "threshold": [5.0, 0.0, 0.0],
+                          "left": [1, -1, -1], "right": [2, -1, -1],
+                          "size": [101, 100, 1]}]}
 
 RESULTS = []
 
@@ -347,6 +365,105 @@ def main():
         check("LINK_DOWN then LINK_UP alerts",
               "LINK_DOWN" in kinds and "LINK_UP" in kinds
               and kinds.index("LINK_DOWN") < kinds.index("LINK_UP"))
+
+        print("10. Anomaly detection (model loaded while running)")
+        model_path = os.path.join(work, "anomaly_model.json")
+        with open(model_path, "w") as handle:
+            json.dump(STUMP_MODEL, handle)
+        policy.update({"anomaly_enabled": True, "anomaly_model": model_path,
+                       "anomaly_action": "alert", "anomaly_windows": 2,
+                       "anomaly_alert_interval_s": 5})
+        write_policy(policy_path, policy)
+        switch.pump(2.5)                  # the controller reloads the policy
+        switch.mqtt_counters.clear()
+        start = time.time()
+
+        def found():
+            return [a for a in alerts(alerts_path)
+                    if a["type"] == "ANOMALY" and a["epoch"] >= start
+                    and a.get("src") == IP["h1"]]
+
+        for _ in range(4):                # 1 packet/s, 160 bytes: normal
+            packets, nbytes = switch.mqtt_counters.get(IP["h1"], [0, 0])
+            switch.mqtt_counters[IP["h1"]] = [packets + 1, nbytes + 160]
+            switch.pump(1.0)
+        check("normal traffic (1 pkt/s) raises no ANOMALY alert",
+              not found())
+
+        first = None
+        for _ in range(8):                # 30 packets/s: far below the
+            packets, nbytes = switch.mqtt_counters[IP["h1"]]  # 50 pkt/s limit
+            switch.mqtt_counters[IP["h1"]] = [packets + 30, nbytes + 4800]
+            switch.pump(1.0)
+            if found():
+                first = found()[0]
+                break
+        check("30 pkt/s raises an ANOMALY alert", first is not None
+              and first["severity"] == "warning"
+              and first["score"] > first["alarm_level"]
+              and first["action"] == "alert",
+              "(score %s, alarm level %s)" % (first and first["score"],
+                                              first and first["alarm_level"]))
+        check("the fixed rate threshold (50 pkt/s) did not react",
+              not any(a["type"] == "RATE_BLOCK" and a["epoch"] >= start
+                      for a in alerts(alerts_path)))
+        for _ in range(3):                # the attack goes on
+            packets, nbytes = switch.mqtt_counters[IP["h1"]]
+            switch.mqtt_counters[IP["h1"]] = [packets + 30, nbytes + 4800]
+            switch.pump(1.0)
+        check("the alert is not repeated inside anomaly_alert_interval_s",
+              len(found()) == 1, "(%d alert)" % len(found()))
+
+        print("11. Anomaly model file missing")
+        switch.mqtt_counters.clear()
+        policy["anomaly_model"] = os.path.join(work, "no_such_model.json")
+        write_policy(policy_path, policy)
+        switch.pump(3.5)
+        errors = [a for a in alerts(alerts_path)
+                  if a["type"] == "ANOMALY_MODEL_ERROR"]
+        check("one ANOMALY_MODEL_ERROR alert (critical)",
+              len(errors) == 1 and errors[0]["severity"] == "critical",
+              "(%d alert)" % len(errors))
+        # The link failure of scenario 9 made the switch forget where the
+        # broker is: let it learn again, then ask for an allow rule.
+        switch.packet_in(SWITCH_PORT["h3"], arp_frame("h3", "h1"))
+        switch.pump(0.4)
+        switch.take_flow_mods()
+        switch.packet_in(SWITCH_PORT["h1"], tcp_frame("h1", "h3", 1883))
+        switch.pump(0.6)
+        mods = switch.take_flow_mods()
+        check("the controller keeps working without the model",
+              controller.poll() is None
+              and any(m.cookie == 0x1 for m in mods))
+
+        print("12. Anomaly action: block")
+        policy.update({"anomaly_model": model_path,
+                       "anomaly_action": "block"})
+        write_policy(policy_path, policy)
+        switch.pump(2.5)                  # model found again, action changed
+        switch.mqtt_counters.clear()
+        switch.take_flow_mods()
+        start = time.time()
+        blocked_mod = None
+        for _ in range(8):
+            packets, nbytes = switch.mqtt_counters.get(IP["h1"], [0, 0])
+            switch.mqtt_counters[IP["h1"]] = [packets + 30, nbytes + 4800]
+            switch.pump(1.0)
+            for mod in switch.take_flow_mods():
+                if mod.cookie == 0x20:
+                    blocked_mod = mod
+            if blocked_mod is not None:
+                break
+        check("an anomalous host is blocked (drop rule, priority 300)",
+              blocked_mod is not None and blocked_mod.priority == 300
+              and not out_ports(blocked_mod)
+              and blocked_mod.match.get("ipv4_src") == IP["h1"])
+        recent = [a for a in alerts(alerts_path) if a["epoch"] >= start]
+        check("ANOMALY_BLOCK alert, not RATE_BLOCK",
+              any(a["type"] == "ANOMALY_BLOCK" and a.get("src") == IP["h1"]
+                  and a["severity"] == "critical" and a["action"] == "block"
+                  and a["score"] > a["alarm_level"] for a in recent)
+              and not any(a["type"] == "RATE_BLOCK" for a in recent))
     finally:
         switch.close()
         controller.terminate()
