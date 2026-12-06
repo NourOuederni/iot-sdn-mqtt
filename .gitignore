@@ -4,3 +4,4 @@ logs/*
 !logs/.gitkeep
 __pycache__/
 *.pyc
+config/telegram.json
