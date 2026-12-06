@@ -26,7 +26,16 @@ DEFAULTS = {
     "consecutive_windows": 2,
     "block_duration_s": 30,
     "acl_deny_timeout_s": 30,
+    # Anomaly detection (Isolation Forest, see controller/anomaly.py).
+    # Off by default: the controller then behaves exactly as before.
+    "anomaly_enabled": False,
+    "anomaly_model": "config/anomaly_model.json",
+    "anomaly_action": "alert",          # "alert" or "block"
+    "anomaly_windows": 4,
+    "anomaly_alert_interval_s": 30,
 }
+
+ANOMALY_ACTIONS = ("alert", "block")
 
 
 class PolicyError(ValueError):
@@ -58,6 +67,32 @@ class Policy:
         if self.poll_interval_s <= 0 or self.consecutive_windows < 1:
             raise PolicyError("poll_interval_s must be > 0 and "
                               "consecutive_windows >= 1")
+        self._read_anomaly_settings(merged)
+
+    def _read_anomaly_settings(self, merged):
+        enabled = merged["anomaly_enabled"]
+        if not isinstance(enabled, bool):
+            raise PolicyError("anomaly_enabled must be true or false")
+        model = merged["anomaly_model"]
+        if not isinstance(model, str) or not model.strip():
+            raise PolicyError("anomaly_model must be a file name")
+        action = merged["anomaly_action"]
+        if action not in ANOMALY_ACTIONS:
+            raise PolicyError("anomaly_action must be one of: %s"
+                              % ", ".join(ANOMALY_ACTIONS))
+        windows = merged["anomaly_windows"]
+        if (not isinstance(windows, int) or isinstance(windows, bool)
+                or windows < 1):
+            raise PolicyError("anomaly_windows must be an integer >= 1")
+        interval = merged["anomaly_alert_interval_s"]
+        if (not isinstance(interval, (int, float))
+                or isinstance(interval, bool) or interval < 0):
+            raise PolicyError("anomaly_alert_interval_s must be a number >= 0")
+        self.anomaly_enabled = enabled
+        self.anomaly_model = model.strip()
+        self.anomaly_action = action
+        self.anomaly_windows = windows
+        self.anomaly_alert_interval_s = float(interval)
 
     @classmethod
     def load(cls, path):

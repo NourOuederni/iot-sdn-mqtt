@@ -18,5 +18,8 @@
   "threshold_bytes_per_s": 50000,
   "consecutive_windows": 2,
   "block_duration_s": 30,
-  "acl_deny_timeout_s": 30
+  "acl_deny_timeout_s": 30,
+  "anomaly_enabled": true,
+  "anomaly_action": "alert",
+  "anomaly_windows": 4
 }

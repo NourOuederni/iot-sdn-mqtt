@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_doc  # noqa: E402
 import monitor_report  # noqa: E402
 from lab import (DOCS_DIR, LOG_DIR, POLICY_PATH, TLS_PORT, Lab,  # noqa: E402
-                 LabError, give_back_to_user, read_json)
+                 LabError, give_back_to_user, read_json, write_json_atomic)
 
 RESULTS_PATH = os.path.join(LOG_DIR, "test_results.json")
 REPORT_PATH = os.path.join(DOCS_DIR, "test_report.md")
@@ -317,6 +317,73 @@ def t10_tls(lab, out):
               % (attacker, TLS_PORT, state), state == "FILTERED")
 
 
+def t11_anomaly_detection(lab, out, normal_s=60, slow_rate=30, slow_s=25,
+                          flood_rate=1000, flood_s=15):
+    """The anomaly model flags a slow flood that the fixed threshold misses."""
+    original = read_json(POLICY_PATH)
+    model = original.get("anomaly_model", "config/anomaly_model.json")
+    if not os.path.isabs(model):
+        model = os.path.join(os.path.dirname(os.path.dirname(POLICY_PATH)),
+                             model)
+    if not out.check("model file found (run: make dataset, then "
+                     "train_model.py)", os.path.exists(model)):
+        return
+    sensors = lab.hosts_with_role("sensor")
+    offender = sensors[1]
+    offender_ip = lab.host_info(offender)["ip"]
+    block_s = original.get("block_duration_s", 30)
+    threshold = original.get("threshold_pps", 100)
+
+    settings = dict(original, anomaly_enabled=True, anomaly_action="alert")
+    settings.setdefault("anomaly_windows", 4)
+    try:
+        write_json_atomic(POLICY_PATH, settings)
+        time.sleep(5)     # the controller reloads the policy and the model
+
+        # Phase 1: normal traffic, the model must stay silent.
+        since = time.time()
+        time.sleep(normal_s)
+        false_alarms = lab.alerts("ANOMALY", since)
+        out.metrics["false_alarms_in_%ds_of_normal_traffic" % normal_s] = \
+            len(false_alarms)
+        out.check("no ANOMALY alert during %d s of normal traffic (%d seen)"
+                  % (normal_s, len(false_alarms)), not false_alarms)
+
+        # Phase 2: slow flood, far below the fixed threshold.
+        start = time.time()
+        lab.burst(offender, rate=slow_rate, duration=slow_s)
+        alert = lab.wait_for_alert("ANOMALY", start, timeout=slow_s,
+                                   src=offender_ip)
+        out.check("ANOMALY alert raised for %s at about %d messages/s"
+                  % (offender_ip, slow_rate), alert is not None)
+        if alert is not None:
+            out.metrics["anomaly_detection_delay_s"] = round(
+                alert["epoch"] - start, 1)
+            out.metrics["anomaly_pps"] = alert.get("pps")
+            out.metrics["anomaly_score"] = alert.get("score")
+            out.check("the measured rate (%s packets/s) is below the fixed "
+                      "threshold (%s)" % (alert.get("pps"), threshold),
+                      alert.get("pps", threshold) < threshold)
+        time.sleep(max(0, start + slow_s - time.time()) + 2)
+        out.check("the fixed threshold did not fire during the slow flood",
+                  not lab.alerts("RATE_BLOCK", start, src=offender_ip))
+
+        # Phase 3: full flood, the fixed threshold is still the safety net.
+        start = time.time()
+        lab.burst(offender, rate=flood_rate, duration=flood_s)
+        block = lab.wait_for_alert("RATE_BLOCK", start, timeout=flood_s + 5,
+                                   src=offender_ip)
+        out.check("full flood: RATE_BLOCK alert raised", block is not None)
+        if block is not None:
+            out.metrics["flood_detection_delay_s"] = round(
+                block["epoch"] - start, 1)
+        out.check("the block expires by itself (UNBLOCK alert)",
+                  lab.wait_for_alert("UNBLOCK", start, timeout=block_s + 25,
+                                     src=offender_ip) is not None)
+    finally:
+        write_json_atomic(POLICY_PATH, original)
+
+
 SCENARIOS = [
     ("T1", "Control plane", t1_control_plane),
     ("T2", "Connectivity (ping)", t2_connectivity),
@@ -328,6 +395,7 @@ SCENARIOS = [
     ("T8", "Sensor added and removed at run time", t8_dynamic_sensor),
     ("T9", "Flood detection and automatic block", t9_flood_detection),
     ("T10", "TLS on port 8883", t10_tls),
+    ("T11", "Anomaly model: slow flood", t11_anomaly_detection),
 ]
 
 
