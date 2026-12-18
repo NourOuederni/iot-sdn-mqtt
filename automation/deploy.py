@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import gen_doc  # noqa: E402
 import monitor_report  # noqa: E402
+import control  # noqa: E402
 from lab import DOCS_DIR, LOG_DIR, Lab, LabError, give_back_to_user  # noqa: E402
 
 LAB_HELP = """
@@ -178,8 +179,15 @@ def main():
     args = parser.parse_args()
 
     lab = Lab()
+    buttons = None
     try:
         lab.start(sensors=not args.no_sensors)
+        try:
+            buttons = control.start(lab)
+            print("[lab] scenario buttons ready for the console "
+                  "(python3 automation/console.py)")
+        except OSError as exc:
+            print("[lab] scenario buttons unavailable: %s" % exc)
         print("\nLab ready. Type 'labhelp' for the lab commands, "
               "'exit' to stop everything.\n")
         make_cli(lab)(lab.net)
@@ -187,6 +195,9 @@ def main():
         print("\nERROR: %s" % exc)
         return 2
     finally:
+        if buttons is not None:
+            buttons.shutdown()
+            buttons.server_close()
         lab.stop()
         give_back_to_user(DOCS_DIR, LOG_DIR)
     return 0

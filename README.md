@@ -30,7 +30,8 @@ sudo make deploy            # deploy and get the interactive lab prompt
 | `automation/lab.py` | Start/stop, add/remove sensor, link up/down, load generation |
 | `automation/alert_watcher.py` | Live alert display, with a hook for notifications |
 | `automation/dashboard.py` | Live web view of the topology, link state, blocked hosts and alerts |
-| `automation/console.py` | Animated monitoring console: delivery, rates, latency, flow rules, alerts, detection |
+| `automation/console.py` | Monitoring console with interactive lab scenario buttons (`make console`, port 8090; buttons need `sudo make deploy`) |
+| `automation/control.py` | Local-only action service used by the console buttons |
 | `automation/monitor_report.py` | Monitoring report and chart from the collected counters |
 | `automation/gen_doc.py` | Network documentation generated from the configuration |
 | `scripts/gen_certs.sh` | Generates the TLS certificates (`make certs`) |

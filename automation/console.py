@@ -5,8 +5,8 @@
     python3 automation/console.py --port 9000
 
 Run it in a second terminal while 'sudo make deploy' or 'sudo make test' is
-running. It needs no root and changes nothing: it only reads the configuration
-files and the logs the controller and the subscriber write.
+running. It needs no root. Monitoring is read-only; scenario buttons send
+named actions to automation/control.py, started by 'sudo make deploy'.
 One file, Python standard library only, no internet needed.
 """
 import argparse
@@ -16,6 +16,8 @@ import os
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +28,7 @@ STATS_PATH = os.path.join(ROOT, "logs", "stats.csv")
 RECEIVED_PATH = os.path.join(ROOT, "logs", "received.jsonl")
 
 TEST_SENSOR_PREFIXES = ("burst-", "acl-", "after-")
+CONTROL_URL = "http://127.0.0.1:8091"
 
 
 # ----------------------------------------------------------------------
@@ -303,6 +306,19 @@ def count_lines(path):
     return total
 
 
+def control_call(path, payload=None, timeout=0.6):
+    """Talk to the scenario service started by 'sudo make deploy'."""
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(
+        CONTROL_URL + path, data=data,
+        headers={"X-Lab-Control": "1", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return json.loads(reply.read().decode())
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
 def extend_state(state):
     """Add what the console shows beyond the topology: totals, tape, flows."""
     if "error" in state:
@@ -352,6 +368,9 @@ def extend_state(state):
     state["flows"] = flows[:12]
     state["drop_rules"] = sum(1 for f in flows
                               if f["kind"] in ("acl_deny", "rate_block"))
+
+    state["control"] = (control_call("/status") if running else None) \
+        or {"available": False}
 
     state["uptime"] = 0
     if running:
@@ -403,6 +422,19 @@ html, body { margin: 0; background: var(--bg); color: var(--ink);
 .ticker > div { display: inline-block; padding-left: 100%; }
 .ticker b { color: var(--amber); font-weight: 700; } .ticker i { color: var(--red); font-style: normal; font-weight: 700; }
 .ticker em { color: var(--green); font-style: normal; }
+.scn { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 26px; }
+.scn #scnB { display: flex; gap: 6px; flex-wrap: wrap; }
+.scn button { font: 700 10px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--ink);
+  background: var(--panel); border: 1px solid var(--line2); padding: 5px 10px; cursor: pointer; transition: background .15s, box-shadow .15s; }
+.scn button.r { border-color: rgba(255,77,106,.7); color: var(--red); }
+.scn button.a { border-color: rgba(255,193,69,.7); color: var(--amber); }
+.scn button.g { border-color: rgba(55,227,154,.7); color: var(--green); }
+.scn button:hover:not(:disabled) { background: #121d33; box-shadow: 0 0 10px rgba(76,201,240,.25); }
+.scn button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.scn button:disabled { opacity: .38; cursor: not-allowed; }
+.scn button.run { opacity: 1; animation: pulse 0.8s ease-in-out infinite; }
+#toast { margin-left: auto; font-weight: 700; letter-spacing: .06em; }
+#toast.ok { color: var(--green); } #toast.bad { color: var(--red); }
 .row { display: grid; gap: 8px; }
 .r1 { grid-template-columns: minmax(230px, 3fr) minmax(280px, 4fr) minmax(380px, 6fr); }
 .r3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -501,6 +533,8 @@ tr.new td { animation: rowin 1.2s ease-out; }
     </span>
   </div>
   <div class="ticker"><div id="tick">waiting for data</div></div>
+
+  <div class="scn"><span class="lbl">scenarios</span><span id="scnB"></span><span id="scnH" class="lbl"></span><span id="toast"></span></div>
 
   <div class="row r1">
     <div class="p hero" id="hero">
@@ -937,6 +971,47 @@ function drawCore(ts) {
   ctx.fillText(live ? "MOSQUITTO // PORT " + d.policy.mqtt_ports[0] + " // " + (d.msg_rate || 0).toFixed(1) + " MSG/S" : "LAB OFFLINE // CONFIGURED TOPOLOGY", cx, cy - sc * 1.02 + 14);
 }
 
+// ------------------------------------------------------------------ scenario buttons
+let pendingAction = null, scnSig = "", toastTimer = null;
+
+function scenarioList(d) {
+  const c = d.control || {}, down = d.links.some(l => l.state === "down");
+  return [
+    ["flood", "Flood from " + (c.flood_host || "h2"), "r"],
+    ["probe", "Attacker probes broker", "a"],
+    down ? ["link_up", "Restore core link", "g"] : ["link_down", "Cut core link", "r"],
+    c.extra_host ? ["remove_sensor", "Remove sensor " + c.extra_host, ""] : ["add_sensor", "Add sensor h6", "g"],
+    c.revoked ? ["allow", "Re-authorise " + c.revoke_host, "g"] : ["revoke", "Revoke " + (c.revoke_host || "h1"), "a"],
+    c.sensors_running === false ? ["sensors_start", "Start sensors", "g"] : ["sensors_stop", "Stop sensors", ""],
+    ["reset", "Reset", ""]];
+}
+
+function renderScenarios(d) {
+  const on = !!(d.control && d.control.available), busy = pendingAction || (d.control && d.control.busy);
+  const list = scenarioList(d), sig = JSON.stringify([list, on, busy]);
+  if (sig === scnSig) return;
+  scnSig = sig;
+  $("scnB").innerHTML = list.map(a =>
+    `<button class="${a[2]}${busy === a[0] ? " run" : ""}" data-a="${a[0]}"${on && !busy ? "" : " disabled"}>${esc(a[1])}</button>`).join("");
+  $("scnH").textContent = on ? "" : d.running ? "buttons are off: lab not started with sudo make deploy" : "start the lab to use the buttons: sudo make deploy";
+}
+
+function toast(ok, msg) {
+  const el = $("toast"); el.textContent = msg; el.className = ok ? "ok" : "bad";
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.textContent = ""; }, 9000);
+}
+
+$("scnB").addEventListener("click", async ev => {
+  const b = ev.target.closest("button"); if (!b || b.disabled) return;
+  pendingAction = b.dataset.a; scnSig = ""; if (S) renderScenarios(S);
+  toast(true, "running: " + b.textContent + " ...");
+  try {
+    const r = await fetch("/api/action", {method: "POST", headers: {"Content-Type": "application/json", "X-Console": "1"}, body: JSON.stringify({name: pendingAction})});
+    const j = await r.json(); toast(!!j.ok, j.message || (j.ok ? "done" : "failed"));
+  } catch (e) { toast(false, "console server not reachable"); }
+  pendingAction = null; scnSig = ""; tick();
+});
+
 // ------------------------------------------------------------------ polling
 async function tick() {
   try {
@@ -947,7 +1022,7 @@ async function tick() {
     let i = 0;
     d.hosts.forEach(h => { if (h.role === "sensor" && !hostColor[h.name]) hostColor[h.name] = PALETTE[Object.keys(hostColor).length % PALETTE.length]; });
     S = d;
-    renderTop(d); renderHero(d); renderRate(d); renderLat(d); renderFlows(d);
+    renderTop(d); renderScenarios(d); renderHero(d); renderRate(d); renderLat(d); renderFlows(d);
     renderHosts(d); renderAlerts(d); renderTape(d); renderDetection(d);
     firstLoad = false;
   } catch (e) { $("err").textContent = "console server not reachable"; }
@@ -998,6 +1073,26 @@ class Handler(BaseHTTPRequestHandler):
             self._send(state_bytes(), "application/json")
         else:
             self.send_error(404)
+
+    def do_POST(self):
+        # The custom header keeps other web pages from clicking the buttons.
+        if self.path != "/api/action" or self.headers.get("X-Console") != "1":
+            self.send_error(404)
+            return
+        try:
+            length = min(int(self.headers.get("Content-Length", 0)), 4096)
+            name = str(json.loads(self.rfile.read(length) or b"{}").get("name"))
+        except (ValueError, AttributeError):
+            self.send_error(400)
+            return
+        reply = control_call("/action", {"name": name}, timeout=40)
+        if reply is None:
+            reply = {"ok": False, "message":
+                     "The buttons need the lab started with 'sudo make "
+                     "deploy' (they are off during 'sudo make test')."}
+        with _cache_lock:
+            _cache["at"] = 0.0
+        self._send(json.dumps(reply).encode(), "application/json")
 
     def log_message(self, *_args):
         pass   # keep the terminal quiet
