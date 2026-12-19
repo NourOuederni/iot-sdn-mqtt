@@ -300,12 +300,19 @@ PAGE = r"""<!DOCTYPE html>
   --line: #c9ced6; --ok: #1f8a4c; --ok-bg: #eaf6ee; --warn: #b26a00;
   --warn-bg: #fdf3e1; --bad: #c0392b; --bad-bg: #fdecea; --accent: #2f5fb3;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14171c; --card: #1d2128; --ink: #e6e9ee; --quiet: #98a1ae;
-    --line: #3a414c; --ok: #5cc98a; --ok-bg: #18301f; --warn: #e8a94a;
-    --warn-bg: #33270f; --bad: #f0786b; --bad-bg: #3a1a17; --accent: #7fa7ee;
-  }
+:root[data-theme="dark"] {
+  --bg: #14171c;
+  --card: #1d2128;
+  --ink: #e6e9ee;
+  --quiet: #98a1ae;
+  --line: #3a414c;
+  --ok: #5cc98a;
+  --ok-bg: #18301f;
+  --warn: #e8a94a;
+  --warn-bg: #33270f;
+  --bad: #f0786b;
+  --bad-bg: #3a1a17;
+  --accent: #7fa7ee;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
@@ -370,6 +377,113 @@ tr.warning td.k { color: var(--warn); } tr.critical td.k { color: var(--bad); }
   margin-right: 8px; }
 .empty { color: var(--quiet); }
 #err { color: var(--bad); }
+#theme-toggle {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 0.2s, color 0.2s;
+}
+
+#theme-toggle:hover {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+/* Smooth theme transitions */
+body,
+header,
+.card,
+.tile,
+.pill,
+h1,
+h2,
+table,
+td {
+  transition:
+    background-color 0.35s ease,
+    color 0.35s ease,
+    border-color 0.35s ease;
+}
+
+/* Theme switch */
+.theme-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 30px;
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  margin-left: auto;
+}
+
+.theme-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.sun {
+  color: #e5a000;
+}
+
+.moon {
+  color: #8295d6;
+}
+
+.switch-track {
+  position: relative;
+  width: 42px;
+  height: 23px;
+  border-radius: 20px;
+  background: #cbd2dc;
+  transition: background-color 0.3s ease;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 4px rgba(0,0,0,.25);
+  transition: transform 0.3s ease;
+}
+
+/* Dark mode switch state */
+:root[data-theme="dark"] .switch-track {
+  background: var(--accent);
+}
+
+:root[data-theme="dark"] .switch-thumb {
+  transform: translateX(19px);
+}
+
+.theme-switch:hover {
+  border-color: var(--accent);
+}
+
+.theme-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* Respect accessibility preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
 </style>
 </head>
 <body>
@@ -377,6 +491,22 @@ tr.warning td.k { color: var(--warn); } tr.critical td.k { color: var(--bad); }
   <h1>IoT network with SDN &amp; MQTT</h1>
   <span id="state" class="pill off">connecting</span>
   <span id="err"></span>
+
+  <button id="theme-toggle"
+          class="theme-switch"
+          type="button"
+          role="switch"
+          aria-checked="false"
+          aria-label="Toggle dark mode">
+
+    <span class="theme-icon sun">☀</span>
+    <span class="switch-track">
+      <span class="switch-thumb"></span>
+    </span>
+    <span class="theme-icon moon">☾</span>
+
+  </button>
+
   <span id="clock"></span>
 </header>
 <main>
@@ -389,6 +519,43 @@ tr.warning td.k { color: var(--warn); } tr.critical td.k { color: var(--bad); }
   </div>
 </main>
 <script>
+// =====================================
+// Animated Light / Dark Theme Switch
+// =====================================
+
+const themeToggle = document.getElementById("theme-toggle");
+
+function setTheme(theme) {
+    const isDark = theme === "dark";
+
+    document.documentElement.dataset.theme = theme;
+
+    themeToggle.setAttribute(
+        "aria-checked",
+        String(isDark)
+    );
+
+    themeToggle.setAttribute(
+        "aria-label",
+        isDark ? "Switch to light mode" : "Switch to dark mode"
+    );
+
+    localStorage.setItem("iot-dashboard-theme", theme);
+}
+
+// Restore saved preference
+const savedTheme =
+    localStorage.getItem("iot-dashboard-theme") || "light";
+
+setTheme(savedTheme);
+
+// Toggle theme on click
+themeToggle.addEventListener("click", () => {
+    const current =
+        document.documentElement.dataset.theme;
+
+    setTheme(current === "dark" ? "light" : "dark");
+});
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g,
   c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const W = 1000, HOST_Y = 300, HOST_H = 122, SW_Y = 168, SW_H = 50, SW_W = 150;
